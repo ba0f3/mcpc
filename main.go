@@ -207,6 +207,33 @@ const (
 	debugPanelFocus
 )
 
+type connectionStatus int
+
+const (
+	statusDisconnected connectionStatus = iota
+	statusConnecting
+	statusConnected
+	statusReconnecting
+	statusError
+)
+
+func (s connectionStatus) String() string {
+	switch s {
+	case statusDisconnected:
+		return "Disconnected"
+	case statusConnecting:
+		return "Connecting..."
+	case statusConnected:
+		return "Connected"
+	case statusReconnecting:
+		return "Reconnecting..."
+	case statusError:
+		return "Connection Error"
+	default:
+		return "Unknown"
+	}
+}
+
 type AppModel struct {
 	state            viewState
 	focusedPanel     focusedPanel
@@ -230,6 +257,8 @@ type AppModel struct {
 	width            int
 	height           int
 	debugViewport    viewport.Model
+	connectionStatus connectionStatus
+	statusMessage    string
 }
 
 func initialModel(ctx context.Context, session *mcp.ClientSession) *AppModel {
@@ -247,7 +276,12 @@ func initialModel(ctx context.Context, session *mcp.ClientSession) *AppModel {
 	}
 
 	if err != nil {
-		return &AppModel{err: err}
+		return &AppModel{
+			err:              err,
+			connectionStatus: statusError,
+			statusMessage:    "Failed to load tools",
+			debugViewport:    viewport.New(1, 1),
+		}
 	}
 
 	var prompts []*mcp.Prompt
@@ -260,7 +294,12 @@ func initialModel(ctx context.Context, session *mcp.ClientSession) *AppModel {
 	}
 
 	if err != nil {
-		return &AppModel{err: err}
+		return &AppModel{
+			err:              err,
+			connectionStatus: statusError,
+			statusMessage:    "Failed to load prompts",
+			debugViewport:    viewport.New(1, 1),
+		}
 	}
 
 	for resource, iterErr := range session.Resources(ctx, nil) {
@@ -272,7 +311,12 @@ func initialModel(ctx context.Context, session *mcp.ClientSession) *AppModel {
 	}
 
 	if err != nil {
-		return &AppModel{err: err}
+		return &AppModel{
+			err:              err,
+			connectionStatus: statusError,
+			statusMessage:    "Failed to load resources",
+			debugViewport:    viewport.New(1, 1),
+		}
 	}
 
 	toolItems := []list.Item{}
@@ -320,19 +364,26 @@ func initialModel(ctx context.Context, session *mcp.ClientSession) *AppModel {
 	vp := viewport.New(1, 1) // Initial size, will be updated on WindowSizeMsg
 	vp.SetContent("Debug log will appear here...")
 
-	return &AppModel{
-		state:         toolSelectionView,
-		focusedPanel:  mainPanelFocus,
-		ctx:           ctx,
-		session:       session,
-		toolList:      toolList,
-		resourceList:  resourceList,
-		promptList:    promptList,
-		tools:         tools,
-		resources:     resources,
-		prompts:       prompts,
-		debugViewport: vp,
+	model := &AppModel{
+		state:            toolSelectionView,
+		focusedPanel:     mainPanelFocus,
+		ctx:              ctx,
+		session:          session,
+		toolList:         toolList,
+		resourceList:     resourceList,
+		promptList:       promptList,
+		tools:            tools,
+		resources:        resources,
+		prompts:          prompts,
+		debugViewport:    vp,
+		connectionStatus: statusConnected,
+		statusMessage:    "Ready",
 	}
+
+	model.logf("Connected to MCP server successfully")
+	model.logf("Loaded %d tools, %d resources, %d prompts", len(tools), len(resources), len(prompts))
+
+	return model
 }
 
 type item struct {
@@ -380,8 +431,10 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		debugPanelWidth := m.width / 5 * 3
+		statusBarHeight := 1
+		contentHeight := m.height - statusBarHeight - 2 // Account for status bar and borders
 		m.debugViewport.Width = debugPanelWidth - 2
-		m.debugViewport.Height = m.height - 2
+		m.debugViewport.Height = contentHeight
 		m.debugViewport, cmd = m.debugViewport.Update(msg)
 		return m, cmd
 
@@ -406,6 +459,14 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.logf("Resource result received")
 		}
 		m.resourceResult = msg.result
+		return m, nil
+
+	case connectionStatusMsg:
+		m.connectionStatus = msg.status
+		m.statusMessage = msg.message
+		if verbose {
+			m.logf("Connection status: %s - %s", msg.status.String(), msg.message)
+		}
 		return m, nil
 
 	case tea.KeyMsg:
@@ -617,23 +678,50 @@ func (m *AppModel) updateArgumentInputView(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m AppModel) View() string {
-	if m.err != nil {
-		return fmt.Sprintf("Error: %v\n\nPress ctrl+c to quit.", m.err)
-	}
-
 	debugPanelWidth := m.width / 5 * 3
 	mainPanelWidth := m.width - debugPanelWidth
+	statusBarHeight := 1
+	contentHeight := m.height - statusBarHeight - 2 // Account for status bar and borders
+
+	// Create status bar
+	statusColor := lipgloss.Color("10") // Green for connected
+	switch m.connectionStatus {
+	case statusDisconnected:
+		statusColor = lipgloss.Color("9") // Red
+	case statusConnecting, statusReconnecting:
+		statusColor = lipgloss.Color("11") // Yellow
+	case statusError:
+		statusColor = lipgloss.Color("9") // Red
+	}
+
+	statusText := m.connectionStatus.String()
+	if m.statusMessage != "" {
+		statusText += " - " + m.statusMessage
+	}
+
+	// Show error in status bar instead of clearing UI
+	if m.err != nil {
+		statusText = fmt.Sprintf("Error: %v", m.err)
+		statusColor = lipgloss.Color("9") // Red
+	}
+
+	statusBar := lipgloss.NewStyle().
+		Background(statusColor).
+		Foreground(lipgloss.Color("0")).
+		Width(m.width).
+		Align(lipgloss.Left).
+		Render(" " + statusText)
 
 	var mainContent strings.Builder
 	switch m.state {
 	case toolSelectionView:
-		m.toolList.SetSize(mainPanelWidth-2, m.height-2)
+		m.toolList.SetSize(mainPanelWidth-2, contentHeight)
 		mainContent.WriteString(m.toolList.View())
 	case resourceListView:
-		m.resourceList.SetSize(mainPanelWidth-2, m.height-2)
+		m.resourceList.SetSize(mainPanelWidth-2, contentHeight)
 		mainContent.WriteString(m.resourceList.View())
 	case promptListView:
-		m.promptList.SetSize(mainPanelWidth-2, m.height-2)
+		m.promptList.SetSize(mainPanelWidth-2, contentHeight)
 		mainContent.WriteString(m.promptList.View())
 	case resourceDetailView:
 		var b strings.Builder
@@ -657,12 +745,12 @@ func (m AppModel) View() string {
 	mainPanelStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		Width(mainPanelWidth - 2).
-		Height(m.height - 2)
+		Height(contentHeight)
 
 	debugPanelStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		Width(debugPanelWidth - 2).
-		Height(m.debugViewport.Height)
+		Height(contentHeight)
 
 	if m.focusedPanel == mainPanelFocus {
 		mainPanelStyle = mainPanelStyle.BorderForeground(lipgloss.Color("228")) // Yellow
@@ -673,7 +761,8 @@ func (m AppModel) View() string {
 	mainPanel := mainPanelStyle.Render(mainContent.String())
 	debugPanel := debugPanelStyle.Render(m.debugViewport.View())
 
-	return lipgloss.JoinHorizontal(lipgloss.Top, mainPanel, debugPanel)
+	content := lipgloss.JoinHorizontal(lipgloss.Top, mainPanel, debugPanel)
+	return lipgloss.JoinVertical(lipgloss.Left, statusBar, content)
 }
 
 // toolResult represents the result of a tool call
@@ -686,6 +775,12 @@ type toolResult struct {
 type resourceResult struct {
 	result string
 	err    error
+}
+
+// connectionStatusMsg represents a connection status update
+type connectionStatusMsg struct {
+	status  connectionStatus
+	message string
 }
 
 // callToolCmd returns a tea.Cmd that calls the tool
