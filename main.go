@@ -379,7 +379,7 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		debugPanelWidth := m.width / 3
+		debugPanelWidth := m.width / 5 * 3
 		m.debugViewport.Width = debugPanelWidth - 2
 		m.debugViewport.Height = m.height - 2
 		m.debugViewport, cmd = m.debugViewport.Update(msg)
@@ -571,6 +571,34 @@ func (m *AppModel) updateArgumentInputView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if keyMsg.Type == tea.KeyUp {
+		if m.argFocus <= 0 {
+			return m, nil
+		}
+		m.argFocus--
+		for i := range m.argInputs {
+			if i == m.argFocus {
+				m.argInputs[i].Focus()
+			} else {
+				m.argInputs[i].Blur()
+			}
+		}
+	}
+
+	if keyMsg.Type == tea.KeyDown {
+		if m.argFocus >= len(m.argInputs)-1 {
+			return m, nil
+		}
+		m.argFocus++
+		for i := range m.argInputs {
+			if i == m.argFocus {
+				m.argInputs[i].Focus()
+			} else {
+				m.argInputs[i].Blur()
+			}
+		}
+	}
+
 	if keyMsg.Type == tea.KeyTab {
 		m.argFocus = (m.argFocus + 1) % len(m.argInputs)
 		for i := range m.argInputs {
@@ -593,7 +621,7 @@ func (m AppModel) View() string {
 		return fmt.Sprintf("Error: %v\n\nPress ctrl+c to quit.", m.err)
 	}
 
-	debugPanelWidth := m.width / 3
+	debugPanelWidth := m.width / 5 * 3
 	mainPanelWidth := m.width - debugPanelWidth
 
 	var mainContent strings.Builder
@@ -801,6 +829,7 @@ func handleSession(ctx context.Context, session *mcp.ClientSession) error {
 	appModel, ok := finalModel.(*AppModel)
 	if !ok {
 		return fmt.Errorf("unexpected model type: %T", finalModel)
+	}
 
 	return appModel.err
 }
