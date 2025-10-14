@@ -474,14 +474,17 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.logf("Key pressed: %s", msg.String())
 		}
 		// Global key bindings that work regardless of focus
-		switch msg.Type {
-		case tea.KeyTab:
-			if m.focusedPanel == mainPanelFocus {
-				m.focusedPanel = debugPanelFocus
-			} else {
+		if msg.Alt {
+			switch string(msg.Runes) {
+			case "1":
 				m.focusedPanel = mainPanelFocus
+				return m, nil
+			case "2":
+				m.focusedPanel = debugPanelFocus
+				return m, nil
 			}
-			return m, nil
+		}
+		switch msg.Type {
 		case tea.KeyEsc:
 			if m.state == resourceDetailView {
 				m.state = resourceListView
@@ -540,15 +543,36 @@ func (m *AppModel) updateToolSelectionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.state = argumentInputView
 				m.argInputs = []textinput.Model{}
 				m.argOrder = []string{}
-				for name := range m.selectedTool.InputSchema.Properties {
-					m.argOrder = append(m.argOrder, name)
+				// Partition arguments into required and optional
+				requiredSet := make(map[string]bool)
+				if m.selectedTool.InputSchema != nil {
+					for _, req := range m.selectedTool.InputSchema.Required {
+						requiredSet[req] = true
+					}
 				}
-				sort.Strings(m.argOrder)
 
-				for _, name := range m.argOrder {
-					prop := m.selectedTool.InputSchema.Properties[name]
+				var requiredArgs []string
+				var optionalArgs []string
+				if m.selectedTool.InputSchema != nil {
+					for name := range m.selectedTool.InputSchema.Properties {
+						if requiredSet[name] {
+							requiredArgs = append(requiredArgs, name)
+						} else {
+							optionalArgs = append(optionalArgs, name)
+						}
+					}
+				}
+
+				// Sort both groups alphabetically
+				sort.Strings(requiredArgs)
+				sort.Strings(optionalArgs)
+
+				// Join them, required first
+				m.argOrder = append(requiredArgs, optionalArgs...)
+
+				for range m.argOrder {
 					ti := textinput.New()
-					ti.Placeholder = prop.Description
+					ti.Placeholder = ""
 					ti.Focus()
 					ti.CharLimit = 256
 					ti.Width = 50
@@ -614,7 +638,10 @@ func (m *AppModel) updateArgumentInputView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if keyMsg.Type == tea.KeyEnter {
+	switch {
+	case keyMsg.Type == tea.KeyCtrlJ:
+		return m.callTool()
+	case keyMsg.Type == tea.KeyEnter:
 		if m.argFocus == len(m.argInputs)-1 {
 			if verbose {
 				m.logf("Last argument input, calling tool")
@@ -733,12 +760,27 @@ func (m AppModel) View() string {
 		var b strings.Builder
 		b.WriteString(fmt.Sprintf("Enter arguments for %s:\n\n", m.selectedTool.Name))
 
+		requiredSet := make(map[string]bool)
+		if m.selectedTool.InputSchema != nil {
+			for _, req := range m.selectedTool.InputSchema.Required {
+				requiredSet[req] = true
+			}
+		}
+
 		for i, name := range m.argOrder {
-			b.WriteString(name + "\n")
+			prop := m.selectedTool.InputSchema.Properties[name]
+			if requiredSet[name] {
+				b.WriteString(fmt.Sprintf("%s (required)\n", name))
+			} else {
+				b.WriteString(name + "\n")
+			}
 			b.WriteString(m.argInputs[i].View())
+			if prop.Description != "" {
+				b.WriteString(fmt.Sprintf("\n%s", prop.Description))
+			}
 			b.WriteString("\n\n")
 		}
-		b.WriteString("\nPress Enter to submit, Tab to switch fields, Esc to go back to tool selection.")
+		b.WriteString("\nPress Enter or Ctrl+J to submit, Esc to go back, Alt+1/Alt+2 to switch panels.")
 		mainContent.WriteString(b.String())
 	}
 
